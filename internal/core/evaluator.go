@@ -21,7 +21,7 @@ type WindowLog struct {
 	Provider  string    `json:"provider"`
 	Channel   string    `json:"channel"`
 	Service   string    `json:"service,omitempty"`
-	Level     string    `json:"level"`
+	Level     string    `json:"loadLevel"`
 	Status    Status    `json:"status"`
 	PublishAt time.Time `json:"publishAt"`
 	Start     time.Time `json:"windowStart"`

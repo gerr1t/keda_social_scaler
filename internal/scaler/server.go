@@ -179,7 +179,7 @@ func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef
 
 	planned := plannedScaling(cfg, d.Upcoming)
 	upFP := fingerprintPlanned(planned)
-	plannedChanged := upFP != state.upcomingFP
+	plannedChanged := !ok || upFP != state.upcomingFP
 	state.upcomingFP = upFP
 
 	heartbeat := now.Sub(state.lastHeartbeat) >= s.opt.Heartbeat
@@ -196,7 +196,7 @@ func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef
 		active = append(active, w.Log())
 	}
 	attrs := []any{
-		"level", d.Level.String(), "factor", d.Factor, "baselineReplicas", cfg.BaselineReplicas,
+		"loadLevel", d.Level.String(), "factor", d.Factor, "baselineReplicas", cfg.BaselineReplicas,
 		"desiredReplicas", d.Desired, "activeWindows", active,
 		"scheduleAge", st.Age(now).Round(time.Second).String(),
 	}
@@ -217,7 +217,7 @@ func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef
 		if !ok {
 			msg = "first evaluation"
 		}
-		log.Info(msg, append(attrs, "previousLevel", from.String(), "caller", caller)...)
+		log.Info(msg, append(attrs, "previousLoadLevel", from.String(), "caller", caller)...)
 	} else if heartbeat {
 		log.Info("status", append(attrs, "nextPlanned", firstN(planned, 3))...)
 	}
@@ -241,7 +241,7 @@ type Planned struct {
 	PostID          string    `json:"postId"`
 	Provider        string    `json:"provider"`
 	Service         string    `json:"service,omitempty"`
-	Level           string    `json:"level"`
+	Level           string    `json:"loadLevel"`
 	DesiredReplicas int       `json:"desiredReplicas"`
 	ScaleUpAt       time.Time `json:"scaleUpAt"`
 	PublishAt       time.Time `json:"publishAt"`

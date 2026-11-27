@@ -56,6 +56,9 @@ func TestServerWithMockProvider(t *testing.T) {
 	check(181*time.Minute, 2, false)
 
 	logs := buf.String()
+	if strings.Contains(logs, `"level":"none"`) || strings.Contains(logs, `"level":"high"`) {
+		t.Error("load level must not overwrite the log level key")
+	}
 	for _, want := range []string{`"msg":"planned scaling"`, `"msg":"load level changed"`, `"msg":"evaluation"`} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("logs missing %s", want)
