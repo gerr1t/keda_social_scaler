@@ -1,0 +1,41 @@
+# Scales the "webshop" Deployment ahead of scheduled Buffer posts tagged
+# load:low / load:medium / load:high, while a CPU trigger keeps reacting to
+# real load. The HPA takes the maximum of both triggers.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: webshop
+spec:
+  scaleTargetRef:
+    name: webshop
+  minReplicaCount: 2
+  maxReplicaCount: 20
+  pollingInterval: 30
+  fallback:
+    failureThreshold: 3
+    replicas: 4
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - { type: Percent, value: 25, periodSeconds: 60 }
+  triggers:
+    - type: external
+      metricType: AverageValue
+      metadata:
+        scalerAddress: keda-social-scaler.keda.svc.cluster.local:9090
+        provider: buffer
+        buffer.organizationId: "<your organization id>"
+        baselineReplicas: "2"                     # desired = ceil(baselineReplicas × factor)
+        factors: "none=1,low=2,medium=5,high=10"
+        leadTime: "10m"                           # or per level: "10m,high=15m"
+        holdTime: "120m"
+        tagPrefix: "load:"
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: "70"
