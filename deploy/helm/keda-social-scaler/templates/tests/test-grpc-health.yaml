@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "kss.fullname" . }}-test-grpc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: helm-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: grpc-health
+      image: {{ .Values.test.image }}
+      args:
+        - -addr={{ include "kss.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.grpcPort }}
+        - -service=externalscaler.ExternalScaler
+        {{- if .Values.tls.enabled }}
+        - -tls
+        - -tls-no-verify
+        {{- end }}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: ["ALL"] }

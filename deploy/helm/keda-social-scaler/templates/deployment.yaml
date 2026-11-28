@@ -1,0 +1,145 @@
+{{- if and .Values.logFile.enabled (gt (int .Values.replicaCount) 1) }}
+{{- fail "logFile.enabled uses a ReadWriteOnce volume and requires replicaCount: 1" }}
+{{- end }}
+{{- if and .Values.tls.enabled (not .Values.tls.secretName) }}
+{{- fail "tls.enabled requires tls.secretName" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kss.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  {{- if .Values.logFile.enabled }}
+  strategy: { type: Recreate }
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kss.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kss.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "kss.serviceAccountName" . }}
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: scaler
+          image: {{ include "kss.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: grpc, containerPort: 9090 }
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: LOG_LEVEL, value: {{ .Values.logLevel | quote }} }
+            - name: POD_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - { name: SCHEDULE_LOOKBACK, value: {{ .Values.schedule.lookBack | quote }} }
+            - { name: SCHEDULE_HORIZON, value: {{ .Values.schedule.horizon | quote }} }
+            - { name: HEARTBEAT_INTERVAL, value: {{ .Values.heartbeatInterval | quote }} }
+            - { name: SNAPSHOT_CONFIGMAPS, value: {{ .Values.snapshots.enabled | quote }} }
+            - { name: SNAPSHOT_PREFIX, value: {{ printf "%s-schedule" (include "kss.fullname" .) | trunc 49 | trimSuffix "-" | quote }} }
+            - { name: RECORD_EVENTS, value: {{ .Values.events.enabled | quote }} }
+            - { name: OBSERVE_TARGETS, value: {{ .Values.observer.enabled | quote }} }
+            - { name: SHUTDOWN_DELAY, value: {{ .Values.shutdownDelay | quote }} }
+            {{- with .Values.allowedNamespaces }}
+            - { name: ALLOWED_NAMESPACES, value: {{ join "," . | quote }} }
+            {{- end }}
+            {{- with .Values.buffer.allowedOrganizations }}
+            - { name: BUFFER_ALLOWED_ORGANIZATIONS, value: {{ join "," . | quote }} }
+            {{- end }}
+            {{- if .Values.logFile.enabled }}
+            - { name: LOG_FILE, value: {{ .Values.logFile.path | quote }} }
+            - { name: LOG_FILE_MAX_MB, value: {{ .Values.logFile.maxMB | quote }} }
+            {{- end }}
+            {{- if .Values.tls.enabled }}
+            - { name: TLS_CERT_FILE, value: /tls/tls.crt }
+            - { name: TLS_KEY_FILE, value: /tls/tls.key }
+            {{- if .Values.tls.requireClientCert }}
+            - { name: TLS_CA_FILE, value: /tls/ca.crt }
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if .Values.buffer.existingSecret }}
+          envFrom:
+            - secretRef: { name: {{ .Values.buffer.existingSecret }} }
+          {{- end }}
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- if or .Values.logFile.enabled .Values.tls.enabled }}
+          volumeMounts:
+            {{- if .Values.logFile.enabled }}
+            - { name: logs, mountPath: {{ dir .Values.logFile.path }} }
+            {{- end }}
+            {{- if .Values.tls.enabled }}
+            - { name: tls, mountPath: /tls, readOnly: true }
+            {{- end }}
+          {{- end }}
+      {{- if or .Values.logFile.enabled .Values.tls.enabled }}
+      volumes:
+        {{- if .Values.logFile.enabled }}
+        - name: logs
+          persistentVolumeClaim:
+            claimName: {{ .Values.logFile.existingClaim | default (printf "%s-logs" (include "kss.fullname" .)) }}
+        {{- end }}
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          secret: { secretName: {{ .Values.tls.secretName }} }
+        {{- end }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- if .Values.affinity }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+        {{- else }}
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "kss.selectorLabels" . | nindent 20 }}
+        {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

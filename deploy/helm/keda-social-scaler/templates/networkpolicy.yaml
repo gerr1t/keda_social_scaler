@@ -1,0 +1,35 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kss.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kss.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    # gRPC: only KEDA (and the chart's helm test pod).
+    - ports:
+        - { port: grpc, protocol: TCP }
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.kedaNamespace | default .Release.Namespace }}
+          podSelector:
+            {{- toYaml .Values.networkPolicy.kedaPodSelector | nindent 12 }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: helm-test
+    {{- with .Values.networkPolicy.metricsFrom }}
+    # Metrics and health endpoints.
+    - ports:
+        - { port: http, protocol: TCP }
+      from:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+{{- end }}

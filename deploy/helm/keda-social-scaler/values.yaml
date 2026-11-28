@@ -1,0 +1,157 @@
+# Default values for keda-social-scaler. Install it in the namespace where
+# KEDA runs (usually "keda"); ScaledObjects then point at
+#   scalerAddress: <release>.<namespace>.svc.cluster.local:9090
+
+# Two replicas by default. They share the polled schedule through a snapshot
+# ConfigMap (snapshots.enabled), so a second replica does not double the
+# calls to the scheduler's API.
+replicaCount: 2
+
+image:
+  repository: ghcr.io/gerr1t/keda_social_scaler
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # Optional digest (sha256:...); takes precedence over the tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# debug | info | warn | error. Debug logs every evaluation (with observed
+# replicas when observer.enabled) and every API call, including rate limits.
+logLevel: info
+
+buffer:
+  # Secret with the Buffer API key under the key BUFFER_API_KEY. More keys
+  # named BUFFER_API_KEY_<SUFFIX> may be added for other accounts and selected
+  # per ScaledObject with buffer.apiKeyEnv. Leave empty to not use Buffer.
+  existingSecret: ""
+  # Restrict which Buffer organization ids ScaledObjects may use.
+  allowedOrganizations: []
+
+# Restrict which namespaces may use this scaler (empty: all). Combine with
+# networkPolicy for multi-tenant clusters.
+allowedNamespaces: []
+
+schedule:
+  # Minimum range fetched before now; it grows automatically to cover the
+  # longest holdTime of any ScaledObject.
+  lookBack: 6h
+  # How far ahead the schedule is fetched and logged.
+  horizon: 168h
+
+# Interval of the INFO "status" line per ScaledObject.
+heartbeatInterval: 10m
+
+snapshots:
+  # Persist the last schedule in a ConfigMap per scheduler account, so it
+  # survives restarts during an outage of the scheduler's API and is shared
+  # between replicas. Requires get/create/update on configmaps in this
+  # namespace (granted by the chart).
+  enabled: true
+
+events:
+  # Record ScaleWindowOpened / LoadLevelChanged / ScaleWindowClosed events on
+  # ScaledObjects. Requires create on events (cluster-wide ClusterRole).
+  enabled: true
+
+observer:
+  # Log the target's actual and ready replicas next to the requested floor.
+  # Requires cluster-wide read access to ScaledObjects and their targets.
+  enabled: false
+  # Extra target resources to grant read access to, besides deployments and
+  # statefulsets (via their scale subresource), e.g.
+  # - { apiGroups: ["argoproj.io"], resources: ["rollouts/scale"] }
+  extraRules: []
+
+tls:
+  # Serve gRPC over TLS. The secret must hold tls.crt and tls.key (e.g. from
+  # cert-manager); set the trigger's caCert in KEDA accordingly.
+  enabled: false
+  secretName: ""
+  # Require client certificates signed by ca.crt from the same secret
+  # (mTLS; set tlsClientCert/tlsClientKey in the KEDA trigger).
+  requireClientCert: false
+
+networkPolicy:
+  # Only KEDA may call the gRPC port; metrics are reachable from
+  # metricsFrom. Egress is not restricted (the scaler needs the scheduler's
+  # API and the Kubernetes API).
+  enabled: true
+  # Namespace where KEDA runs; defaults to the release namespace.
+  kedaNamespace: ""
+  kedaPodSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [keda-operator, keda-operator-metrics-apiserver]
+  metricsFrom:
+    - namespaceSelector: {}
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+  prometheusRule:
+    enabled: false
+    labels: {}
+
+# Optional log file next to stdout, for labs that want history without
+# cluster logging. Uses a ReadWriteOnce volume, so it requires replicaCount 1.
+logFile:
+  enabled: false
+  path: /data/keda-social-scaler.jsonl
+  maxMB: 50
+  existingClaim: ""
+  storageClassName: ""
+  size: 1Gi
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+service:
+  grpcPort: 9090
+  httpPort: 8080
+
+resources:
+  requests: { cpu: 10m, memory: 32Mi }
+  limits: { memory: 128Mi }
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile: { type: RuntimeDefault }
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: ["ALL"] }
+
+# Time for KEDA to switch to another replica before the pod stops.
+shutdownDelay: 5s
+terminationGracePeriodSeconds: 30
+
+podAnnotations: {}
+podLabels: {}
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+# Defaults to a preferred anti-affinity across nodes when empty.
+affinity: {}
+topologySpreadConstraints: []
+
+extraEnv: []
+
+test:
+  image: ghcr.io/grpc-ecosystem/grpc-health-probe:v0.4.63

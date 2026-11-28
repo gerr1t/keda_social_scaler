@@ -1,5 +1,5 @@
-.git
-.github
-bin
-deploy
-*.md
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/

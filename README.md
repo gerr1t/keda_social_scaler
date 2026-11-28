@@ -1,5 +1,9 @@
 # keda-social-scaler
 
+[![CI](https://github.com/gerr1t/keda_social_scaler/actions/workflows/ci.yml/badge.svg)](https://github.com/gerr1t/keda_social_scaler/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/gerr1t/keda_social_scaler?sort=semver)](https://github.com/gerr1t/keda_social_scaler/releases)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
 **Preemptive autoscaling from your social media schedule.** A [KEDA](https://keda.sh)
 external scaler that adds capacity *before* a scheduled post goes live, based on the
 expected load you tag the post with. The first supported scheduler is [Buffer](https://buffer.com).
@@ -20,7 +24,8 @@ The marketing calendar already knows when the peak will happen. This scaler read
 1. Tag scheduled posts in your scheduler with the expected load:
    `load:none`, `load:low`, `load:medium` or `load:high`. `load:none` (for example a
    recruitment post) and untagged posts have no effect.
-2. The scaler polls the scheduler (Buffer: every 2 minutes) and caches the schedule.
+2. The scaler polls the scheduler in the background (Buffer: every 15 minutes by default)
+   and caches the schedule.
 3. From `leadTime` (default 10 minutes) before a tagged post until `holdTime` (default
    120 minutes) after it, the scaler asks for
    `ceil(baselineReplicas × factor[level])` replicas (default factors: none 1, low 2,
@@ -38,23 +43,24 @@ the same ScaledObject to handle more load than expected.
                                          CPU / request triggers ─────────┘  (HPA takes the max)
 ```
 
-## Install
+## Quick start
 
-Requires KEDA 2.x.
+Requires KEDA 2.17 or newer (for `fallback.behavior`). Install the chart in KEDA's namespace:
 
 ```sh
 kubectl -n keda create secret generic keda-social-scaler-buffer --from-literal=BUFFER_API_KEY=<key>
-kubectl apply -f deploy/scaler.yaml
+helm install keda-social-scaler oci://ghcr.io/gerr1t/charts/keda-social-scaler \
+  -n keda --set buffer.existingSecret=keda-social-scaler-buffer
 ```
 
-Create a Buffer API key under **Settings → API** (https://publish.buffer.com/settings/api).
-The key is read from the scaler's environment. It is never put in ScaledObject metadata,
-because KEDA does not pass TriggerAuthentication parameters to external scalers.
-
-Then add a trigger to your ScaledObject (full example in
-[`deploy/example-scaledobject.yaml`](deploy/example-scaledobject.yaml)):
+Add a trigger to the ScaledObject of your workload:
 
 ```yaml
+spec:
+  fallback:                              # never scale a campaign down if the scaler is unreachable
+    failureThreshold: 3
+    replicas: 2
+    behavior: currentReplicasIfHigher
   triggers:
     - type: external
       metricType: AverageValue
@@ -63,73 +69,69 @@ Then add a trigger to your ScaledObject (full example in
         provider: buffer
         buffer.organizationId: "<your organization id>"
         baselineReplicas: "2"
+    - type: cpu
+      metricType: Utilization
+      metadata: { value: "70" }
 ```
 
-## Trigger metadata
+No Buffer account? [Try it with the mock provider](docs/getting-started.md#try-it-without-buffer).
 
-| Key | Default | Description |
-|---|---|---|
-| `provider` | `buffer` | Scheduler integration: `buffer` or `mock` |
-| `baselineReplicas` | `1` | Replicas the factors multiply |
-| `factors` | `none=1,low=2,medium=5,high=10` | Multiplier per level |
-| `leadTime` | `10m` | How long before publication to scale up; per level: `10m,high=15m` |
-| `holdTime` | `120m` | How long after publication to hold the capacity; per level allowed |
-| `maxReplicas` | none | Extra cap on the desired count (the ScaledObject's `maxReplicaCount` always applies) |
-| `tagPrefix` | `load:` | Prefix of the load tags |
-| `channelIds` | all | Comma-separated channel ids to take into account |
-| `buffer.organizationId` | required | Buffer organization id |
-| `buffer.apiKeyEnv` | `BUFFER_API_KEY` | Name of the environment variable in the scaler that holds the API key (for multiple accounts) |
-| `buffer.pollInterval` | `2m` | How often Buffer is polled (minimum 1m). Mind Buffer's rate limits |
-| `mock.events` | | For testing: `+15m=load:high; 2026-12-01T19:00:00Z=load:low` |
+## API limits: read this before you go live
 
-### Buffer specifics
+Social media schedulers allow few API calls, and a scaler that polls all day uses them up.
+**Buffer** reports these limits per account (shared by all API keys of that account).
+These are the values we saw on the Essentials plan:
 
-- Uses Buffer's GraphQL API (`https://api.buffer.com`). Posts with status `scheduled`, `sending`
-  and `sent` count; drafts, posts awaiting approval, failed posts and posts in a paused
-  queue don't.
-- Rate limits are per Buffer account and shared by all keys (Essentials: 450 requests per
-  15 minutes, 1,800 per day). All ScaledObjects that use the same organization share one poller.
-- If Buffer is unreachable, the scaler keeps using the last known schedule. If there has never
-  been a successful poll, it returns an error and KEDA's `fallback` applies.
+| Window | Calls |
+|---|---|
+| 15 minutes | 450 |
+| 24 hours | 1,800 |
+| **30 days** | **3,000** (about 100 per day) |
 
-### Finding your organization id
+The 30-day budget is the one that matters. A 2-minute poll interval (720 calls per day)
+uses it up in about four days, and it does not refill until the 30-day window resets.
+After that every poll gets HTTP 429 and the schedule goes stale.
 
-```sh
-curl -s https://api.buffer.com -H "Authorization: Bearer $BUFFER_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"query { account { organizations { id name } } }"}'
-```
+How the scaler deals with this:
 
-## Logging
+- **The default poll interval is 15 minutes.** That is 96 calls per day and stays within
+  3,000 per 30 days. The cost: a post you schedule less than about `leadTime + 15m` ahead
+  may get its capacity late. Posts planned hours or days ahead are not affected.
+- **One poller per account.** All ScaledObjects that use the same organization share
+  one poller and cache.
+- **Replicas share the schedule** through a snapshot ConfigMap. A replica skips its own
+  API call when another replica polled recently, so 2 replicas cost about the same as 1.
+- **It slows down on its own** when the `RateLimit` headers say the quota is running low:
+  it spreads the remaining calls over the time until the window resets (with 20%
+  headroom for other clients on the same account), and logs
+  `polling slowed down to stay within the API quota`.
+- **It honours `Retry-After`** on HTTP 429 and keeps serving the last known schedule.
+- **Other tools use the same quota.** If anything else uses your Buffer API (Zapier,
+  scripts, another cluster), the scaler sees less budget and polls less often.
 
-JSON logs to stdout, and optionally to a file so you can review the history after a restart.
+Watch `keda_social_scaler_api_quota_remaining` and the `KedaSocialScalerQuotaLow` alert,
+and see [docs/providers/buffer.md](docs/providers/buffer.md#rate-limits-and-poll-budget)
+for the poll budget per plan.
 
-| Env | Default | Description |
-|---|---|---|
-| `LOG_LEVEL` | `info` | `debug` logs every evaluation, every post and every API call |
-| `LOG_FILE` | | Also append logs to this file (for example on a PVC) |
-| `LOG_FILE_MAX_MB` | `50` | Rotate the log file to `<file>.1` at this size |
-| `OBSERVE_TARGETS` | `true` | Log the target Deployment's actual and ready replicas next to the desired count |
-| `HEARTBEAT_INTERVAL` | `10m` | Interval of the INFO `status` line per ScaledObject |
-| `SCHEDULE_HORIZON` | `168h` | How far ahead the schedule is fetched (and logged as planned scaling) |
-| `SCHEDULE_LOOKBACK` | `6h` | How far back published posts are fetched; must exceed the longest `holdTime` |
+## Documentation
 
-Key INFO messages: `schedule changed`, `planned scaling` (when each post will scale which
-ScaledObject to how many replicas), `load level changed` and `status`.
-
-## Adding a scheduler
-
-Implement `providers.Provider` (`Name`, `Key`, `Fetch`, `PollInterval`), return posts as
-`core.LoadEvent` values with their raw tags, and register a factory in `main.go`. Tag-to-level
-mapping, windows and scaling are shared by all providers. See `internal/providers/mock` for a
-minimal example.
+| | |
+|---|---|
+| [Getting started](docs/getting-started.md) | Install, first ScaledObject, try it without Buffer, verify |
+| [Configuration](docs/configuration.md) | Trigger metadata, Helm values, environment, recommended HPA behavior and fallback |
+| [Architecture](docs/architecture.md) | Components, data flow, design decisions, failure behavior |
+| [Buffer](docs/providers/buffer.md) | API key, organization id, tags, statuses, rate limits |
+| [Writing a provider](docs/providers/writing-a-provider.md) | Add another scheduler |
+| [Observability](docs/observability.md) | Logs, Kubernetes Events, metrics, alerts |
+| [Troubleshooting](TROUBLESHOOTING.md) | "Nothing happens", step-wise scale-up, fallback, 429s |
+| [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) | |
 
 ## Development
 
 ```sh
-go test -race ./...
-# read-only test against the real Buffer API:
-BUFFER_API_KEY=... BUFFER_ORGANIZATION_ID=... go test -run TestLive -v ./internal/providers/buffer/
+make help        # all targets
+make test        # unit + in-process gRPC tests
+make test-e2e    # kind + KEDA end-to-end test (needs docker, kind, helm)
 ```
 
 ## License

@@ -1,6 +1,9 @@
 # Scales the "webshop" Deployment ahead of scheduled Buffer posts tagged
 # load:low / load:medium / load:high, while a CPU trigger keeps reacting to
 # real load. The HPA takes the maximum of both triggers.
+#
+# Remove spec.replicas from the Deployment itself, or every GitOps sync / kubectl
+# apply resets the replica count that KEDA set.
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
@@ -11,14 +14,24 @@ spec:
   minReplicaCount: 2
   maxReplicaCount: 20
   pollingInterval: 30
+  # If the scaler cannot be reached, keep the current replicas when they are
+  # higher than the fallback: never scale a running campaign down.
   fallback:
     failureThreshold: 3
-    replicas: 4
+    replicas: 2
+    behavior: currentReplicasIfHigher
   advanced:
     horizontalPodAutoscalerConfig:
       behavior:
+        # Jump to the requested floor in one step instead of the HPA's default
+        # (at most doubling, or +4 pods, per 15s).
         scaleUp:
           stabilizationWindowSeconds: 0
+          selectPolicy: Max
+          policies:
+            - { type: Percent, value: 1000, periodSeconds: 15 }
+            - { type: Pods, value: 50, periodSeconds: 15 }
+        # After the hold time, step down gradually.
         scaleDown:
           stabilizationWindowSeconds: 300
           policies:
@@ -30,6 +43,7 @@ spec:
         scalerAddress: keda-social-scaler.keda.svc.cluster.local:9090
         provider: buffer
         buffer.organizationId: "<your organization id>"
+        # buffer.pollInterval: "15m"            # default; see docs/providers/buffer.md for quotas
         baselineReplicas: "2"                     # desired = ceil(baselineReplicas × factor)
         factors: "none=1,low=2,medium=5,high=10"
         leadTime: "10m"                           # or per level: "10m,high=15m"
