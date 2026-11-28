@@ -25,6 +25,29 @@ type Provider interface {
 	PollInterval() time.Duration
 }
 
+// Budget is the remaining API quota of a provider in one rate-limit window,
+// as last reported by the provider's API.
+type Budget struct {
+	// Window names the rate-limit window, e.g. "15m", "24h" or "30d".
+	Window    string
+	Remaining int
+	// ResetIn is the time until the window's quota is restored.
+	ResetIn time.Duration
+}
+
+// BudgetReporter is implemented by providers whose API reports its remaining
+// quota. The poller uses it to slow down before the quota runs out.
+type BudgetReporter interface {
+	Budgets() []Budget
+}
+
+// RetryAfterError is implemented by errors that say when a retry may succeed,
+// such as HTTP 429 responses.
+type RetryAfterError interface {
+	error
+	RetryAfter() time.Duration
+}
+
 // Factory builds a Provider from ScaledObject trigger metadata.
 type Factory func(meta map[string]string) (Provider, error)
 

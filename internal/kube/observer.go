@@ -1,25 +1,12 @@
-// Package kube reads the actual replica count of a ScaledObject's target, so
-// the logs show what the scaler asked for next to what is really running.
-// It uses the in-cluster service account and plain HTTP to stay dependency-free.
-// Requires RBAC "get" on scaledobjects.keda.sh and deployments.apps.
 package kube
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"net/url"
-	"os"
+	"strings"
 	"sync"
-	"time"
 )
-
-const saDir = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 // Observation is the state of a scale target.
 type Observation struct {
@@ -31,105 +18,111 @@ type Observation struct {
 	Available int32  `json:"availableReplicas"`
 }
 
-// Observer queries the Kubernetes API.
+// Observer reads the actual replica count of a ScaledObject's target, so the
+// logs show what the scaler asked for next to what is really running.
+//
+// Deployments and StatefulSets are read in full (including ready replicas);
+// other kinds through their scale subresource. Requires RBAC "get" on
+// scaledobjects.keda.sh and on the targets (or their /scale subresource).
 type Observer struct {
-	base   string
-	client *http.Client
+	c *Client
 
 	mu      sync.Mutex
-	targets map[string]string // ns/scaledobject -> deployment name
+	targets map[string]target // ns/scaledobject -> target
 }
 
-// InCluster creates an Observer from the pod's service account.
-func InCluster() (*Observer, error) {
-	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
-	if host == "" || port == "" {
-		return nil, errors.New("not running in a cluster")
-	}
-	ca, err := os.ReadFile(saDir + "/ca.crt")
-	if err != nil {
-		return nil, err
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(ca) {
-		return nil, errors.New("invalid service account CA")
-	}
-	return &Observer{
-		base: "https://" + net.JoinHostPort(host, port),
-		client: &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-		}},
-		targets: map[string]string{},
-	}, nil
+type target struct {
+	group, version, resource, kind, name string
 }
 
-// Observe returns the replica state of the Deployment targeted by the ScaledObject.
+// NewObserver creates an observer.
+func NewObserver(c *Client) *Observer {
+	return &Observer{c: c, targets: map[string]target{}}
+}
+
+// Observe returns the replica state of the target of a ScaledObject.
 func (o *Observer) Observe(ctx context.Context, namespace, scaledObject string) (Observation, error) {
 	key := namespace + "/" + scaledObject
 	o.mu.Lock()
-	target, ok := o.targets[key]
+	t, ok := o.targets[key]
 	o.mu.Unlock()
 	if !ok {
 		var so struct {
 			Spec struct {
 				ScaleTargetRef struct {
-					Kind string `json:"kind"`
-					Name string `json:"name"`
+					APIVersion string `json:"apiVersion"`
+					Kind       string `json:"kind"`
+					Name       string `json:"name"`
 				} `json:"scaleTargetRef"`
 			} `json:"spec"`
 		}
-		if err := o.get(ctx, fmt.Sprintf("/apis/keda.sh/v1alpha1/namespaces/%s/scaledobjects/%s",
-			url.PathEscape(namespace), url.PathEscape(scaledObject)), &so); err != nil {
+		if err := o.c.Do(ctx, "GET", fmt.Sprintf("/apis/keda.sh/v1alpha1/namespaces/%s/scaledobjects/%s",
+			url.PathEscape(namespace), url.PathEscape(scaledObject)), nil, &so); err != nil {
 			return Observation{}, err
 		}
-		if k := so.Spec.ScaleTargetRef.Kind; k != "" && k != "Deployment" {
-			return Observation{}, fmt.Errorf("observing %s targets is not supported", k)
-		}
-		target = so.Spec.ScaleTargetRef.Name
+		ref := so.Spec.ScaleTargetRef
+		t = resolveTarget(ref.APIVersion, ref.Kind, ref.Name)
 		o.mu.Lock()
-		o.targets[key] = target
+		o.targets[key] = t
 		o.mu.Unlock()
 	}
-	var d struct {
+
+	base := "/apis/" + t.group + "/" + t.version
+	if t.group == "" {
+		base = "/api/" + t.version
+	}
+	path := fmt.Sprintf("%s/namespaces/%s/%s/%s", base, url.PathEscape(namespace), t.resource, url.PathEscape(t.name))
+	obs := Observation{Kind: t.kind, Name: t.name}
+
+	if t.group == "apps" && (t.kind == "Deployment" || t.kind == "StatefulSet") {
+		var w struct {
+			Spec struct {
+				Replicas *int32 `json:"replicas"`
+			} `json:"spec"`
+			Status struct {
+				Replicas          int32 `json:"replicas"`
+				ReadyReplicas     int32 `json:"readyReplicas"`
+				AvailableReplicas int32 `json:"availableReplicas"`
+			} `json:"status"`
+		}
+		if err := o.c.Do(ctx, "GET", path, nil, &w); err != nil {
+			return Observation{}, err
+		}
+		obs.Current, obs.Ready, obs.Available = w.Status.Replicas, w.Status.ReadyReplicas, w.Status.AvailableReplicas
+		if w.Spec.Replicas != nil {
+			obs.Desired = *w.Spec.Replicas
+		}
+		return obs, nil
+	}
+
+	var sc struct {
 		Spec struct {
-			Replicas *int32 `json:"replicas"`
+			Replicas int32 `json:"replicas"`
 		} `json:"spec"`
 		Status struct {
-			Replicas          int32 `json:"replicas"`
-			ReadyReplicas     int32 `json:"readyReplicas"`
-			AvailableReplicas int32 `json:"availableReplicas"`
+			Replicas int32 `json:"replicas"`
 		} `json:"status"`
 	}
-	if err := o.get(ctx, fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments/%s",
-		url.PathEscape(namespace), url.PathEscape(target)), &d); err != nil {
+	if err := o.c.Do(ctx, "GET", path+"/scale", nil, &sc); err != nil {
 		return Observation{}, err
 	}
-	obs := Observation{Kind: "Deployment", Name: target, Current: d.Status.Replicas,
-		Ready: d.Status.ReadyReplicas, Available: d.Status.AvailableReplicas}
-	if d.Spec.Replicas != nil {
-		obs.Desired = *d.Spec.Replicas
-	}
+	obs.Desired, obs.Current = sc.Spec.Replicas, sc.Status.Replicas
 	return obs, nil
 }
 
-func (o *Observer) get(ctx context.Context, path string, out any) error {
-	token, err := os.ReadFile(saDir + "/token") // re-read: projected tokens rotate
-	if err != nil {
-		return err
+// resolveTarget maps a scaleTargetRef to an API path. KEDA defaults to
+// apps/v1 Deployment. Resources are pluralised naively (lowercase + "s"),
+// which holds for the built-in workload kinds and most CRDs.
+func resolveTarget(apiVersion, kind, name string) target {
+	if apiVersion == "" {
+		apiVersion = "apps/v1"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.base+path, nil)
-	if err != nil {
-		return err
+	if kind == "" {
+		kind = "Deployment"
 	}
-	req.Header.Set("Authorization", "Bearer "+string(token))
-	req.Header.Set("Accept", "application/json")
-	res, err := o.client.Do(req)
-	if err != nil {
-		return err
+	group, version, ok := strings.Cut(apiVersion, "/")
+	if !ok {
+		group, version = "", apiVersion
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: HTTP %d", path, res.StatusCode)
-	}
-	return json.NewDecoder(res.Body).Decode(out)
+	return target{group: group, version: version, resource: strings.ToLower(kind) + "s", kind: kind, name: name}
 }

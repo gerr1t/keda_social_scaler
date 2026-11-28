@@ -8,8 +8,12 @@ package scaler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +24,7 @@ import (
 	"github.com/gerr1t/keda_social_scaler/internal/core"
 	"github.com/gerr1t/keda_social_scaler/internal/externalscaler"
 	"github.com/gerr1t/keda_social_scaler/internal/kube"
+	"github.com/gerr1t/keda_social_scaler/internal/metrics"
 	"github.com/gerr1t/keda_social_scaler/internal/providers"
 	"github.com/gerr1t/keda_social_scaler/internal/source"
 )
@@ -27,15 +32,26 @@ import (
 // MetricName is reported to KEDA (which prefixes it with the trigger index).
 const MetricName = "social-schedule"
 
+// EventRecorder records Kubernetes Events on ScaledObjects.
+type EventRecorder interface {
+	ScaledObjectEvent(ctx context.Context, namespace, name, eventType, reason, message, dedupKey string, at time.Time) error
+}
+
 // Options configures the server.
 type Options struct {
 	Registry  *source.Registry
 	Log       *slog.Logger
 	Observer  *kube.Observer // optional
+	Recorder  EventRecorder  // optional
 	Now       func() time.Time
 	Heartbeat time.Duration // interval of the periodic INFO status line
 	// StreamInterval is how often StreamIsActive re-evaluates.
 	StreamInterval time.Duration
+	// AllowedNamespaces restricts which namespaces may use the scaler; empty
+	// allows all.
+	AllowedNamespaces map[string]bool
+	// Done ends open StreamIsActive streams, for a graceful shutdown.
+	Done <-chan struct{}
 }
 
 // Server implements externalscaler.ExternalScalerServer.
@@ -43,14 +59,21 @@ type Server struct {
 	externalscaler.UnimplementedExternalScalerServer
 	opt Options
 
-	mu    sync.Mutex
-	state map[string]*soState
+	mu     sync.Mutex
+	state  map[string]*soState
+	setups map[string]setupResult // by hash of the trigger metadata
+}
+
+type setupResult struct {
+	cfg core.Config
+	src *source.Source
 }
 
 type soState struct {
 	seen          bool
 	level         core.Level
 	desired       int
+	activeIDs     string
 	upcomingFP    string
 	lastHeartbeat time.Time
 	stale         bool
@@ -67,7 +90,7 @@ func New(opt Options) *Server {
 	if opt.StreamInterval == 0 {
 		opt.StreamInterval = 15 * time.Second
 	}
-	return &Server{opt: opt, state: map[string]*soState{}}
+	return &Server{opt: opt, state: map[string]*soState{}, setups: map[string]setupResult{}}
 }
 
 func (s *Server) IsActive(ctx context.Context, ref *externalscaler.ScaledObjectRef) (*externalscaler.IsActiveResponse, error) {
@@ -96,6 +119,8 @@ func (s *Server) StreamIsActive(ref *externalscaler.ScaledObjectRef, stream exte
 		}
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-s.opt.Done:
 			return nil
 		case <-t.C:
 		}
@@ -126,9 +151,23 @@ func (s *Server) GetMetrics(ctx context.Context, req *externalscaler.GetMetricsR
 	}}, nil
 }
 
+// setup parses the trigger metadata and returns the config and the shared
+// schedule source. Results are cached per metadata, so KEDA's frequent calls
+// do not re-parse the config or rebuild the provider.
 func (s *Server) setup(ref *externalscaler.ScaledObjectRef) (core.Config, *source.Source, error) {
 	if ref == nil {
 		return core.Config{}, nil, status.Error(codes.InvalidArgument, "missing scaledObjectRef")
+	}
+	if len(s.opt.AllowedNamespaces) > 0 && !s.opt.AllowedNamespaces[ref.GetNamespace()] {
+		return core.Config{}, nil, status.Errorf(codes.PermissionDenied,
+			"namespace %q is not allowed to use this scaler", ref.GetNamespace())
+	}
+	h := metaHash(ref.GetScalerMetadata())
+	s.mu.Lock()
+	r, ok := s.setups[h]
+	s.mu.Unlock()
+	if ok {
+		return r.cfg, r.src, nil
 	}
 	cfg, err := core.ParseConfig(ref.GetScalerMetadata())
 	if err != nil {
@@ -138,7 +177,24 @@ func (s *Server) setup(ref *externalscaler.ScaledObjectRef) (core.Config, *sourc
 	if err != nil {
 		return cfg, nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	return cfg, s.opt.Registry.Get(p), nil
+	src := s.opt.Registry.Get(p, cfg.MaxHold())
+	s.mu.Lock()
+	s.setups[h] = setupResult{cfg: cfg, src: src}
+	s.mu.Unlock()
+	return cfg, src, nil
+}
+
+func metaHash(meta map[string]string) string {
+	keys := make([]string, 0, len(meta))
+	for k := range meta {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		fmt.Fprintf(h, "%q=%q;", k, meta[k])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s *Server) evaluate(ctx context.Context, ref *externalscaler.ScaledObjectRef, caller string) (core.Decision, error) {
@@ -174,8 +230,10 @@ func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef
 		s.state[key] = state
 	}
 	changed := !state.seen || state.level != d.Level || state.desired != d.Desired
-	from := state.level
-	state.seen, state.level, state.desired = true, d.Level, d.Desired
+	levelChanged := state.level != d.Level
+	from, prevIDs := state.level, state.activeIDs
+	ids := activeIDs(d.Active)
+	state.seen, state.level, state.desired, state.activeIDs = true, d.Level, d.Desired, ids
 
 	planned := plannedScaling(cfg, d.Upcoming)
 	upFP := fingerprintPlanned(planned)
@@ -190,6 +248,14 @@ func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef
 	staleChanged := stale != state.stale
 	state.stale = stale
 	s.mu.Unlock()
+
+	labels := []string{ref.GetNamespace(), ref.GetName()}
+	metrics.LoadLevel.WithLabelValues(labels...).Set(float64(d.Level))
+	metrics.DesiredReplicas.WithLabelValues(labels...).Set(float64(d.Desired))
+	metrics.ActiveWindows.WithLabelValues(labels...).Set(float64(len(d.Active)))
+	if levelChanged {
+		s.recordEvent(ref, cfg, d, from, prevIDs, ids, now)
+	}
 
 	active := make([]core.WindowLog, 0, len(d.Active))
 	for _, w := range d.Active {
@@ -234,6 +300,54 @@ func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef
 	}
 	skipped := d.Skipped
 	log.Debug("evaluation", append(attrs, "caller", caller, "upcoming", len(d.Upcoming), "skipped", skipped)...)
+}
+
+// recordEvent writes a Kubernetes Event for a load level change. It runs in
+// the background so KEDA's call is never slowed down by the API server.
+func (s *Server) recordEvent(ref *externalscaler.ScaledObjectRef, cfg core.Config, d core.Decision,
+	from core.Level, prevIDs, ids string, now time.Time) {
+	if s.opt.Recorder == nil {
+		return
+	}
+	var reason, msg, dedup string
+	switch {
+	case d.Level == core.LevelNone:
+		reason = "ScaleWindowClosed"
+		msg = fmt.Sprintf("Load level %s -> none: replica floor back to %d; normal scaling takes over", from, d.Desired)
+		dedup = "closed/" + prevIDs
+	case from == core.LevelNone:
+		reason = "ScaleWindowOpened"
+		dedup = "opened/" + d.Level.String() + "/" + ids
+	default:
+		reason = "LoadLevelChanged"
+		dedup = "changed/" + from.String() + "/" + d.Level.String() + "/" + ids
+	}
+	if d.Level > core.LevelNone {
+		w := d.Active[0]
+		msg = fmt.Sprintf("Load level %s: replica floor %d (baseline %d x factor %g) for %s post %s, published %s, held until %s",
+			d.Level, d.Desired, cfg.BaselineReplicas, d.Factor, w.Event.Provider, w.Event.ID,
+			w.Event.PublishAt.UTC().Format(time.RFC3339), w.End.UTC().Format(time.RFC3339))
+		if len(d.Active) > 1 {
+			msg += fmt.Sprintf(" (+%d overlapping)", len(d.Active)-1)
+		}
+	}
+	ns, name, log := ref.GetNamespace(), ref.GetName(), s.opt.Log
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.opt.Recorder.ScaledObjectEvent(ctx, ns, name, "Normal", reason, msg, dedup, now); err != nil {
+			log.Warn("could not record Kubernetes event", "scaledObject", ns+"/"+name, "reason", reason, "error", err.Error())
+		}
+	}()
+}
+
+func activeIDs(ws []core.Window) string {
+	ids := make([]string, 0, len(ws))
+	for _, w := range ws {
+		ids = append(ids, w.Event.Provider+":"+w.Event.ID)
+	}
+	sort.Strings(ids)
+	return strings.Join(ids, ",")
 }
 
 // Planned is one future scale-up, for logs.
