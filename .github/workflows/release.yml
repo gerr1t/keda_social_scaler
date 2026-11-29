@@ -36,7 +36,10 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          # Latest patch release: go.mod's "go 1.26.0" is only the minimum, and
+          # older patch releases have standard-library vulnerabilities.
+          go-version: "1.26.x"
+          check-latest: true
       - run: make test
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
