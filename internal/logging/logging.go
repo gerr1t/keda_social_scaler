@@ -40,19 +40,19 @@ type rotatingFile struct {
 	size int64
 }
 
-func openRotating(path string, max int64) (*rotatingFile, error) {
-	r := &rotatingFile{path: path, max: max}
+func openRotating(path string, maxBytes int64) (*rotatingFile, error) {
+	r := &rotatingFile{path: path, max: maxBytes}
 	return r, r.open()
 }
 
 func (r *rotatingFile) open() error {
-	f, err := os.OpenFile(r.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	f, err := os.OpenFile(r.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening log file: %w", err)
 	}
 	st, err := f.Stat()
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	r.f, r.size = f, st.Size()
@@ -63,7 +63,7 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.max > 0 && r.size+int64(len(p)) > r.max {
-		r.f.Close()
+		_ = r.f.Close()
 		_ = os.Rename(r.path, r.path+".1")
 		if err := r.open(); err != nil {
 			return 0, err

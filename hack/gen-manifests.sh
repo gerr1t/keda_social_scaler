@@ -9,5 +9,5 @@ cd "$(dirname "$0")/.."
   echo "# Then create the Buffer secret and add it to the Deployment, or install the"
   echo "# chart with --set buffer.existingSecret=<secret> (recommended)."
   helm template keda-social-scaler deploy/helm/keda-social-scaler --namespace keda --skip-tests \
-    | grep -v '^# Source:' | sed '/^---$/N;/^---\n---$/D'
+    | grep -v '^# Source:' | sed '/^[[:space:]]*$/d' | awk '!(/^---$/ && prev=="---"){print} {prev=$0}'
 } > deploy/manifests.yaml

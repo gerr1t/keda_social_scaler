@@ -224,7 +224,7 @@ func serverTLS(certFile, keyFile, caFile string) (credentials.TransportCredentia
 	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	mode := "tls"
 	if caFile != "" {
-		ca, err := os.ReadFile(caFile)
+		ca, err := os.ReadFile(caFile) //nolint:gosec // path is set by the operator (TLS_CA_FILE)
 		if err != nil {
 			return nil, "", fmt.Errorf("TLS_CA_FILE: %w", err)
 		}

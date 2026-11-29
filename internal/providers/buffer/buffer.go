@@ -25,11 +25,11 @@ const (
 	Name = "buffer"
 
 	KeyOrganizationID = "buffer.organizationId"
-	KeyAPIKeyEnv      = "buffer.apiKeyEnv"
+	KeyAPIKeyEnv      = "buffer.apiKeyEnv" //nolint:gosec // metadata key name, not a credential
 	KeyPollInterval   = "buffer.pollInterval"
 
 	DefaultAPIURL    = "https://api.buffer.com"
-	DefaultAPIKeyEnv = "BUFFER_API_KEY"
+	DefaultAPIKeyEnv = "BUFFER_API_KEY" //nolint:gosec // environment variable name, not a credential
 	// DefaultPollInterval keeps one poller within Buffer's smallest published
 	// quota (Essentials: 3,000 calls per 30 days = 2,880 at 15m). The poller
 	// slows down further on its own when the reported quota runs low.
@@ -331,7 +331,8 @@ func (p *Provider) toEvent(n post) (core.LoadEvent, bool) {
 
 func (p *Provider) do(ctx context.Context, q string) (*response, error) {
 	body, _ := json.Marshal(map[string]string{"query": q})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.apiURL, bytes.NewReader(body))
+	// p.apiURL is fixed (api.buffer.com) or set by the operator via BUFFER_API_URL; never from metadata.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.apiURL, bytes.NewReader(body)) //nolint:gosec // see above
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +340,7 @@ func (p *Provider) do(ctx context.Context, q string) (*response, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "keda-social-scaler")
 	start := time.Now()
-	res, err := p.client.Do(req)
+	res, err := p.client.Do(req) //nolint:gosec // see above
 	if err != nil {
 		return nil, fmt.Errorf("buffer request failed: %w", err)
 	}

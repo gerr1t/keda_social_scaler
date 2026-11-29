@@ -127,7 +127,7 @@ func (s *Server) StreamIsActive(ref *externalscaler.ScaledObjectRef, stream exte
 	}
 }
 
-func (s *Server) GetMetricSpec(ctx context.Context, ref *externalscaler.ScaledObjectRef) (*externalscaler.GetMetricSpecResponse, error) {
+func (s *Server) GetMetricSpec(_ context.Context, ref *externalscaler.ScaledObjectRef) (*externalscaler.GetMetricSpecResponse, error) {
 	if _, _, err := s.setup(ref); err != nil {
 		s.opt.Log.Error("invalid trigger configuration", "scaledObject", soKey(ref), "error", err.Error())
 		return nil, err

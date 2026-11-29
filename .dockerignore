@@ -1,5 +1,10 @@
-*
-!go.mod
-!go.sum
-!cmd/
-!internal/
+.git
+.github
+bin
+dist
+deploy
+docs
+hack
+test
+coverage.out
+*.md

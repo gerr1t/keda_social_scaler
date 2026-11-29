@@ -71,12 +71,12 @@ func TestFetchPaginatesAndMaps(t *testing.T) {
 
 func TestFetchErrors(t *testing.T) {
 	cases := map[string]http.HandlerFunc{
-		"429": func(w http.ResponseWriter, r *http.Request) {
+		"429": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusTooManyRequests)
 		},
-		"500": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
-		"graphql": func(w http.ResponseWriter, r *http.Request) {
+		"500": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
+		"graphql": func(w http.ResponseWriter, _ *http.Request) {
 			io.WriteString(w, `{"errors":[{"message":"Unauthorized"}]}`)
 		},
 	}
@@ -156,7 +156,7 @@ func TestParseRateLimit(t *testing.T) {
 }
 
 func TestBudgetsFromResponse(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Add("RateLimit", `"30d"; r=12; t=3600`)
 		io.WriteString(w, `{"data":{"posts":{"edges":[],"pageInfo":{"hasNextPage":false}}}}`)
 	}))
