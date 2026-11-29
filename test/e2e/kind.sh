@@ -25,6 +25,7 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 dump() {
   set +e
   kubectl -n keda get pods -o wide
+  kubectl -n keda logs keda-social-scaler-test-grpc 2>/dev/null
   kubectl -n keda logs deploy/keda-social-scaler --tail=200
   kubectl -n keda logs deploy/keda-operator --tail=100
   kubectl -n "$NS" describe scaledobject demo
@@ -51,7 +52,10 @@ log "installing keda-social-scaler"
 helm upgrade --install keda-social-scaler deploy/helm/keda-social-scaler -n keda --wait --timeout 3m \
   --set image.repository="${IMAGE%:*}" --set image.tag=e2e --set image.pullPolicy=Never \
   --set logLevel=debug --set observer.enabled=true --set shutdownDelay=1s
-helm test keda-social-scaler -n keda --timeout 2m
+# Helm's --wait can return before the pods are Ready; wait explicitly.
+kubectl -n keda rollout status deploy/keda-social-scaler --timeout 2m
+kubectl -n keda rollout status deploy/keda-operator --timeout 2m
+helm test keda-social-scaler -n keda --timeout 2m --logs
 
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n "$NS" apply -f - <<EOF
