@@ -70,12 +70,22 @@ jobs:
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           cluster_name: kss-e2e
-      - run: ./test/e2e/kind.sh
+      - name: Run e2e test
+        run: |
+          set -o pipefail
+          ./test/e2e/kind.sh 2>&1 | tee e2e.log
         env:
           KIND_CLUSTER: kss-e2e
           CREATE_CLUSTER: "false"
-      - if: failure()
-        run: ./test/e2e/kind.sh dump
+      # Also publish the tail of the output as an annotation, which is readable
+      # without signing in (job logs are not).
+      - name: Report failure
+        if: failure()
+        run: |
+          ./test/e2e/kind.sh dump > dump.log 2>&1 || true
+          cat dump.log
+          msg=$( { tail -n 40 e2e.log; echo "---- dump"; tail -n 80 dump.log; } | sed 's/%/%25/g;s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=e2e failed::${msg}"
 
   # Main-branch images, tagged with the full commit SHA and "main". Releases
   # (vX.Y.Z, latest) are built by release.yml.
