@@ -25,7 +25,7 @@ func TestServerWithMockProvider(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	srv := New(Options{Registry: source.NewRegistry(ctx, log, 6*time.Hour, 48*time.Hour, clock), Log: log, Now: clock})
+	srv := New(Options{Registry: source.NewRegistry(ctx, log, source.RegistryOptions{LookBack: 6 * time.Hour, Horizon: 48 * time.Hour, Now: clock}), Log: log, Now: clock})
 
 	ref := &externalscaler.ScaledObjectRef{Name: "shop", Namespace: "demo", ScalerMetadata: map[string]string{
 		"provider": "mock", "mock.events": "+60m=load:high", "baselineReplicas": "2",
@@ -68,7 +68,7 @@ func TestServerWithMockProvider(t *testing.T) {
 
 func TestServerInvalidConfig(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
-	srv := New(Options{Registry: source.NewRegistry(context.Background(), log, time.Hour, time.Hour, time.Now), Log: log})
+	srv := New(Options{Registry: source.NewRegistry(context.Background(), log, source.RegistryOptions{LookBack: time.Hour, Horizon: time.Hour}), Log: log})
 	_, err := srv.GetMetricSpec(context.Background(), &externalscaler.ScaledObjectRef{
 		ScalerMetadata: map[string]string{"provider": "nope"},
 	})

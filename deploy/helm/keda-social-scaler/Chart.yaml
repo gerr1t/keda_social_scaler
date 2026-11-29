@@ -1,0 +1,14 @@
+apiVersion: v2
+name: keda-social-scaler
+description: KEDA external scaler that adds capacity before scheduled social media posts go live (preemptive scaling).
+type: application
+# version and appVersion are set from the git tag at release time.
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.27.0-0"
+home: https://github.com/gerr1t/keda_social_scaler
+sources:
+  - https://github.com/gerr1t/keda_social_scaler
+keywords: [keda, autoscaling, external-scaler, buffer, social-media, preemptive-scaling]
+annotations:
+  artifacthub.io/license: Apache-2.0

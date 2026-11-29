@@ -1,0 +1,66 @@
+# One campaign, several tiers: the frontend and the API each get their own
+# ScaledObject with the same Buffer organization (so the scaler polls Buffer
+# once for both) but their own baseline and factors.
+#
+# The API is less sensitive to visitor peaks thanks to caching, so it gets
+# lower factors, and it scales up earlier on high-impact posts because it
+# starts slower.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: shop-frontend
+spec:
+  scaleTargetRef: { name: shop-frontend }
+  minReplicaCount: 3
+  maxReplicaCount: 60
+  fallback: { failureThreshold: 3, replicas: 3, behavior: currentReplicasIfHigher }
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies: [{ type: Percent, value: 1000, periodSeconds: 15 }]
+  triggers:
+    - type: external
+      metricType: AverageValue
+      metadata:
+        scalerAddress: keda-social-scaler.keda.svc.cluster.local:9090
+        provider: buffer
+        buffer.organizationId: "<your organization id>"
+        baselineReplicas: "3"
+        factors: "low=2,medium=5,high=20"
+        leadTime: "10m"
+        holdTime: "120m"
+    - type: cpu
+      metricType: Utilization
+      metadata: { value: "70" }
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: shop-api
+spec:
+  scaleTargetRef: { name: shop-api }
+  minReplicaCount: 2
+  maxReplicaCount: 20
+  fallback: { failureThreshold: 3, replicas: 2, behavior: currentReplicasIfHigher }
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies: [{ type: Percent, value: 1000, periodSeconds: 15 }]
+  triggers:
+    - type: external
+      metricType: AverageValue
+      metadata:
+        scalerAddress: keda-social-scaler.keda.svc.cluster.local:9090
+        provider: buffer
+        buffer.organizationId: "<your organization id>"
+        baselineReplicas: "2"
+        factors: "low=1.5,medium=3,high=8"
+        leadTime: "10m,high=20m"
+        holdTime: "90m"
+    - type: cpu
+      metricType: Utilization
+      metadata: { value: "70" }

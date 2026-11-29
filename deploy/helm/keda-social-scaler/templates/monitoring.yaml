@@ -1,0 +1,69 @@
+{{- if .Values.metrics.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "kss.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+    {{- with .Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "kss.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+{{- end }}
+{{- if .Values.metrics.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "kss.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: keda-social-scaler
+      rules:
+        - alert: KedaSocialScalerDown
+          expr: absent(up{job="{{ include "kss.fullname" . }}", namespace="{{ .Release.Namespace }}"} == 1)
+          for: 5m
+          labels: { severity: critical }
+          annotations:
+            summary: keda-social-scaler is not running
+            description: KEDA cannot get preemptive scaling metrics; ScaledObjects use their fallback.
+        - alert: KedaSocialScalerScheduleStale
+          expr: |
+            (time() - max by (source) (keda_social_scaler_schedule_last_success_timestamp_seconds))
+              > 3 * max by (source) (keda_social_scaler_poll_interval_seconds)
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: Social schedule for {{ "{{ $labels.source }}" }} is stale
+            description: The last successful poll is older than three poll intervals; new or changed posts are not seen.
+        - alert: KedaSocialScalerPollsFailing
+          expr: |
+            sum by (source) (increase(keda_social_scaler_polls_total{result=~"error|rate_limited"}[30m])) > 0
+              and sum by (source) (increase(keda_social_scaler_polls_total{result=~"success|shared"}[30m])) == 0
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: Polling {{ "{{ $labels.source }}" }} keeps failing
+            description: Check the scaler logs for "schedule poll failed" (API key, outage or rate limit).
+        - alert: KedaSocialScalerQuotaLow
+          expr: min by (source, window) (keda_social_scaler_api_quota_remaining) < 50
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: API quota {{ "{{ $labels.window }}" }} for {{ "{{ $labels.source }}" }} is almost used up
+            description: The scaler slows down polling automatically; check other clients on the same account.
+{{- end }}

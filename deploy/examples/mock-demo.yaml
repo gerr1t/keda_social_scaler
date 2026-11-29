@@ -1,0 +1,75 @@
+# Try keda-social-scaler without a Buffer account: the mock provider serves a
+# fixed schedule from the trigger metadata. Times are relative to the moment
+# the scaler first sees this ScaledObject ("+15m"), or absolute (RFC 3339).
+#
+#   kubectl create namespace social-demo
+#   kubectl -n social-demo apply -f deploy/examples/mock-demo.yaml
+#   kubectl -n social-demo get deploy,hpa -w
+#
+# Relative times restart counting when the scaler restarts; use RFC 3339
+# times for anything longer-lived than a quick demo.
+#
+# Timeline with the values below: 2 pods; at +5m (post at +10m minus 5m lead
+# time) the floor becomes 2 × 10 = 20; at +25m (10m hold) it drops back to 2
+# and the HPA scales down gradually.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-webshop
+spec:
+  # No replicas field: KEDA owns the replica count.
+  selector:
+    matchLabels: { app: demo-webshop }
+  template:
+    metadata:
+      labels: { app: demo-webshop }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: web
+          image: nginxinc/nginx-unprivileged:1.27-alpine
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /, port: 8080 }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: demo-webshop
+spec:
+  scaleTargetRef:
+    name: demo-webshop
+  minReplicaCount: 2
+  maxReplicaCount: 20
+  pollingInterval: 15
+  fallback:
+    failureThreshold: 3
+    replicas: 2
+    behavior: currentReplicasIfHigher
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - { type: Percent, value: 1000, periodSeconds: 15 }
+        scaleDown:
+          stabilizationWindowSeconds: 60
+  triggers:
+    - type: external
+      metricType: AverageValue
+      metadata:
+        scalerAddress: keda-social-scaler.keda.svc.cluster.local:9090
+        provider: mock
+        mock.events: "+10m=load:high"
+        baselineReplicas: "2"
+        leadTime: "5m"
+        holdTime: "10m"

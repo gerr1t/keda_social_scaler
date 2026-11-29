@@ -1,0 +1,25 @@
+keda-social-scaler {{ .Values.image.tag | default .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}.
+
+Point a ScaledObject trigger at it:
+
+  triggers:
+    - type: external
+      metricType: AverageValue
+      metadata:
+        scalerAddress: {{ include "kss.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.grpcPort }}
+        provider: buffer                       # or "mock" to try it without Buffer
+        buffer.organizationId: "<organization id>"
+        baselineReplicas: "2"
+
+and set the ScaledObject's fallback to `behavior: currentReplicasIfHigher`, so an
+unreachable scaler never scales a campaign down.
+{{- if not .Values.buffer.existingSecret }}
+
+NOTE: buffer.existingSecret is empty, so only the mock provider works. Create
+a Secret with BUFFER_API_KEY and set buffer.existingSecret to use Buffer.
+{{- end }}
+
+Check it:  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+Logs:      kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "kss.fullname" . }} -f
+Events:    kubectl describe scaledobject <name>
+Docs:      https://github.com/gerr1t/keda_social_scaler/tree/main/docs

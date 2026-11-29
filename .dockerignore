@@ -1,5 +1,10 @@
 .git
 .github
 bin
+dist
 deploy
+docs
+hack
+test
+coverage.out
 *.md

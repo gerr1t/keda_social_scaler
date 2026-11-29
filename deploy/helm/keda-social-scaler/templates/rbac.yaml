@@ -1,0 +1,91 @@
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "kss.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- if .Values.snapshots.enabled }}
+---
+# Schedule snapshots: ConfigMaps in the scaler's own namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "kss.fullname" . }}-snapshots
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "kss.fullname" . }}-snapshots
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "kss.fullname" . }}-snapshots
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kss.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if or .Values.events.enabled .Values.observer.enabled }}
+---
+# Events are written in the ScaledObject's namespace; the observer reads
+# ScaledObjects and their targets wherever they live.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kss.fullname" . }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+rules:
+  {{- if .Values.events.enabled }}
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
+  {{- if .Values.observer.enabled }}
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  {{- with .Values.observer.extraRules }}
+  {{- range . }}
+  - apiGroups: {{ toJson .apiGroups }}
+    resources: {{ toJson .resources }}
+    verbs: ["get"]
+  {{- end }}
+  {{- end }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kss.fullname" . }}
+  labels:
+    {{- include "kss.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kss.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kss.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

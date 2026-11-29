@@ -3,6 +3,7 @@ package buffer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gerr1t/keda_social_scaler/internal/core"
+	"github.com/gerr1t/keda_social_scaler/internal/providers"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -69,12 +71,12 @@ func TestFetchPaginatesAndMaps(t *testing.T) {
 
 func TestFetchErrors(t *testing.T) {
 	cases := map[string]http.HandlerFunc{
-		"429": func(w http.ResponseWriter, r *http.Request) {
+		"429": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusTooManyRequests)
 		},
-		"500": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
-		"graphql": func(w http.ResponseWriter, r *http.Request) {
+		"500": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
+		"graphql": func(w http.ResponseWriter, _ *http.Request) {
 			io.WriteString(w, `{"errors":[{"message":"Unauthorized"}]}`)
 		},
 	}
@@ -86,8 +88,9 @@ func TestFetchErrors(t *testing.T) {
 			t.Errorf("%s: expected error", name)
 		}
 		if name == "429" {
-			if _, ok := err.(*RateLimitError); !ok {
-				t.Errorf("429: expected RateLimitError, got %T", err)
+			var ra providers.RetryAfterError
+			if !errors.As(err, &ra) || ra.RetryAfter() != time.Minute {
+				t.Errorf("429: expected RetryAfterError of 1m, got %T %v", err, err)
 			}
 		}
 		srv.Close()
@@ -96,7 +99,8 @@ func TestFetchErrors(t *testing.T) {
 
 func TestFactoryValidation(t *testing.T) {
 	f := Factory(quiet)
-	t.Setenv("MY_KEY", "abc")
+	t.Setenv("BUFFER_API_KEY_SHOP", "abc")
+	t.Setenv("OTHER_SECRET", "abc")
 	if _, err := f(map[string]string{}); err == nil {
 		t.Error("expected error without organizationId")
 	}
@@ -106,11 +110,62 @@ func TestFactoryValidation(t *testing.T) {
 	if _, err := f(map[string]string{KeyOrganizationID: "org1", KeyAPIKeyEnv: "MISSING_KEY_VAR"}); err == nil {
 		t.Error("expected error for missing API key env")
 	}
-	p, err := f(map[string]string{KeyOrganizationID: "org1", KeyAPIKeyEnv: "MY_KEY", KeyPollInterval: "10s"})
+	if _, err := f(map[string]string{KeyOrganizationID: "org1", KeyAPIKeyEnv: "OTHER_SECRET"}); err == nil {
+		t.Error("expected error: apiKeyEnv must start with BUFFER_API_KEY")
+	}
+	p, err := f(map[string]string{KeyOrganizationID: "org1", KeyAPIKeyEnv: "BUFFER_API_KEY_SHOP", KeyPollInterval: "10s"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.PollInterval() != MinPollInterval || p.Key() != "buffer/org1/MY_KEY" {
+	if p.PollInterval() != MinPollInterval || p.Key() != "buffer/org1/BUFFER_API_KEY_SHOP" {
 		t.Errorf("got interval %v key %s", p.PollInterval(), p.Key())
+	}
+	t.Setenv("BUFFER_API_KEY", "abc")
+	if p, err := f(map[string]string{KeyOrganizationID: "org1"}); err != nil || p.PollInterval() != DefaultPollInterval {
+		t.Errorf("default poll interval: %v %v", p, err)
+	}
+	t.Setenv(EnvAllowedOrganizations, "org2, org3")
+	if _, err := f(map[string]string{KeyOrganizationID: "org1"}); err == nil {
+		t.Error("expected error: organization not in allowlist")
+	}
+	if _, err := f(map[string]string{KeyOrganizationID: "org3"}); err != nil {
+		t.Errorf("org3 is allowed: %v", err)
+	}
+}
+
+func TestParseRateLimit(t *testing.T) {
+	// Format as observed from api.buffer.com (Essentials plan), one header per window.
+	got := ParseRateLimit([]string{`"15m"; r=447; t=751`, `"24h"; r=1785; t=84152`, `"30d"; r=2985; t=2589752`})
+	want := []providers.Budget{
+		{Window: "15m", Remaining: 447, ResetIn: 751 * time.Second},
+		{Window: "24h", Remaining: 1785, ResetIn: 84152 * time.Second},
+		{Window: "30d", Remaining: 2985, ResetIn: 2589752 * time.Second},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("item %d: got %+v want %+v", i, got[i], want[i])
+		}
+	}
+	// Comma-separated in one header, and garbage.
+	if got := ParseRateLimit([]string{`"15m"; r=1; t=2, "24h"; r=3; t=4`, `nonsense`}); len(got) != 2 || got[1].Remaining != 3 {
+		t.Errorf("combined header: %+v", got)
+	}
+}
+
+func TestBudgetsFromResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("RateLimit", `"30d"; r=12; t=3600`)
+		io.WriteString(w, `{"data":{"posts":{"edges":[],"pageInfo":{"hasNextPage":false}}}}`)
+	}))
+	defer srv.Close()
+	p := New(srv.URL, "k", "BUFFER_API_KEY", "org1", time.Minute, quiet)
+	if _, err := p.Fetch(context.Background(), time.Now(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if b := p.Budgets(); len(b) != 1 || b[0].Remaining != 12 || b[0].Window != "30d" {
+		t.Errorf("budgets: %+v", b)
 	}
 }
