@@ -21,6 +21,9 @@ spec:
       args:
         - -addr={{ include "kss.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.grpcPort }}
         - -service=externalscaler.ExternalScaler
+        # NetworkPolicy agents may need a moment to admit a just-started pod.
+        - -connect-timeout=10s
+        - -rpc-timeout=5s
         {{- if .Values.tls.enabled }}
         - -tls
         - -tls-no-verify
