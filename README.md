@@ -8,6 +8,8 @@
 external scaler that adds capacity *before* a scheduled post goes live, based on the
 expected load you tag the post with. The first supported scheduler is [Buffer](https://buffer.com).
 
+📖 Background and homelab test results: [Preemptive scaling with KEDA and Buffer](https://www.gerrittamboer.com/en/blog/preemptive-scaling-with-keda-and-buffer)
+
 ## Why
 
 A small webshop normally gets 5 visitors a minute. Then the Black Friday post goes live,
