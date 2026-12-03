@@ -213,21 +213,24 @@ func (s *Server) evaluate(ctx context.Context, ref *externalscaler.ScaledObjectR
 	}
 	now := s.opt.Now()
 	d := core.Evaluate(events, cfg, now)
-	s.record(ctx, ref, key, caller, cfg, d, st, now)
+	s.record(ctx, ref, key, triggerID(ref, cfg), caller, cfg, d, st, now)
 	return d, nil
 }
 
 // record writes the decision log: DEBUG for every evaluation, INFO for level
 // changes, changes in planned scaling, and a periodic heartbeat.
-func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef, key, caller string,
+//
+// State is kept per trigger: a ScaledObject may have several social triggers
+// (e.g. two Buffer accounts), and each reports its own floor to KEDA.
+func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef, key, trigger, caller string,
 	cfg core.Config, d core.Decision, st source.Status, now time.Time) {
-	log := s.opt.Log.With("scaledObject", key)
+	log := s.opt.Log.With("scaledObject", key, "trigger", trigger)
 
 	s.mu.Lock()
-	state, ok := s.state[key]
+	state, ok := s.state[key+"#"+trigger]
 	if !ok {
 		state = &soState{}
-		s.state[key] = state
+		s.state[key+"#"+trigger] = state
 	}
 	changed := !state.seen || state.level != d.Level || state.desired != d.Desired
 	levelChanged := state.level != d.Level
@@ -249,12 +252,12 @@ func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef
 	state.stale = stale
 	s.mu.Unlock()
 
-	labels := []string{ref.GetNamespace(), ref.GetName()}
+	labels := []string{ref.GetNamespace(), ref.GetName(), trigger}
 	metrics.LoadLevel.WithLabelValues(labels...).Set(float64(d.Level))
 	metrics.DesiredReplicas.WithLabelValues(labels...).Set(float64(d.Desired))
 	metrics.ActiveWindows.WithLabelValues(labels...).Set(float64(len(d.Active)))
 	if levelChanged {
-		s.recordEvent(ref, cfg, d, from, prevIDs, ids, now)
+		s.recordEvent(ref, trigger, cfg, d, from, prevIDs, ids, now)
 	}
 
 	active := make([]core.WindowLog, 0, len(d.Active))
@@ -304,7 +307,7 @@ func (s *Server) record(ctx context.Context, ref *externalscaler.ScaledObjectRef
 
 // recordEvent writes a Kubernetes Event for a load level change. It runs in
 // the background so KEDA's call is never slowed down by the API server.
-func (s *Server) recordEvent(ref *externalscaler.ScaledObjectRef, cfg core.Config, d core.Decision,
+func (s *Server) recordEvent(ref *externalscaler.ScaledObjectRef, trigger string, cfg core.Config, d core.Decision,
 	from core.Level, prevIDs, ids string, now time.Time) {
 	if s.opt.Recorder == nil {
 		return
@@ -314,13 +317,13 @@ func (s *Server) recordEvent(ref *externalscaler.ScaledObjectRef, cfg core.Confi
 	case d.Level == core.LevelNone:
 		reason = "ScaleWindowClosed"
 		msg = fmt.Sprintf("Load level %s -> none: replica floor back to %d; normal scaling takes over", from, d.Desired)
-		dedup = "closed/" + prevIDs
+		dedup = "closed/" + trigger + "/" + prevIDs
 	case from == core.LevelNone:
 		reason = "ScaleWindowOpened"
-		dedup = "opened/" + d.Level.String() + "/" + ids
+		dedup = "opened/" + trigger + "/" + d.Level.String() + "/" + ids
 	default:
 		reason = "LoadLevelChanged"
-		dedup = "changed/" + from.String() + "/" + d.Level.String() + "/" + ids
+		dedup = "changed/" + trigger + "/" + from.String() + "/" + d.Level.String() + "/" + ids
 	}
 	if d.Level > core.LevelNone {
 		w := d.Active[0]
@@ -331,6 +334,7 @@ func (s *Server) recordEvent(ref *externalscaler.ScaledObjectRef, cfg core.Confi
 			msg += fmt.Sprintf(" (+%d overlapping)", len(d.Active)-1)
 		}
 	}
+	msg = "Trigger " + trigger + ": " + msg
 	ns, name, log := ref.GetNamespace(), ref.GetName(), s.opt.Log
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -393,6 +397,12 @@ func firstN(p []Planned, n int) []Planned {
 		return p[:n]
 	}
 	return p
+}
+
+// triggerID names one trigger of a ScaledObject in logs, events and metrics:
+// the provider plus a short hash of the trigger metadata, e.g. "buffer-3f2a9c1d".
+func triggerID(ref *externalscaler.ScaledObjectRef, cfg core.Config) string {
+	return cfg.Provider + "-" + metaHash(ref.GetScalerMetadata())[:8]
 }
 
 func soKey(ref *externalscaler.ScaledObjectRef) string {

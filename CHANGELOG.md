@@ -25,6 +25,9 @@ First release.
 - Helm chart (OCI) with NetworkPolicy, PodDisruptionBudget, ServiceMonitor and
   PrometheusRule; rendered `deploy/manifests.yaml`.
 - Optional TLS/mTLS, namespace allowlist, Buffer organization allowlist.
+- Several social triggers on one ScaledObject keep their own state: logs, events and
+  the `load_level`, `desired_replicas` and `active_windows` metrics carry a `trigger`
+  id (found in the release candidate, where two triggers flipped each other's level).
 - Multi-arch images (amd64, arm64) with SBOM and provenance, signed with cosign.
 
 [Unreleased]: https://github.com/gerr1t/keda_social_scaler/compare/v0.1.0...HEAD

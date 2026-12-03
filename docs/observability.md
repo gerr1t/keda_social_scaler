@@ -51,11 +51,16 @@ Kubernetes keeps Events for one hour by default. Use logs or metrics for history
 `/metrics` on the HTTP port (8080). Enable `metrics.serviceMonitor.enabled` for the
 Prometheus Operator.
 
+Logs, events and the per-ScaledObject metrics carry a `trigger` id: the provider plus a
+short hash of the trigger metadata (for example `buffer-3f2a9c1d`). A ScaledObject can
+have several social triggers (two Buffer accounts, or Buffer plus a mock for testing);
+each keeps its own level and reports its own floor, and the HPA takes the highest.
+
 | Metric | Labels | Meaning |
 |---|---|---|
-| `keda_social_scaler_desired_replicas` | `namespace`, `scaledobject` | Floor reported to KEDA |
-| `keda_social_scaler_load_level` | `namespace`, `scaledobject` | 0 none, 1 low, 2 medium, 3 high |
-| `keda_social_scaler_active_windows` | `namespace`, `scaledobject` | Open windows |
+| `keda_social_scaler_desired_replicas` | `namespace`, `scaledobject`, `trigger` | Floor reported to KEDA |
+| `keda_social_scaler_load_level` | `namespace`, `scaledobject`, `trigger` | 0 none, 1 low, 2 medium, 3 high |
+| `keda_social_scaler_active_windows` | `namespace`, `scaledobject`, `trigger` | Open windows |
 | `keda_social_scaler_polls_total` | `source`, `result` | `success`, `shared`, `error`, `rate_limited` |
 | `keda_social_scaler_poll_duration_seconds` | `source` | API call duration |
 | `keda_social_scaler_schedule_last_success_timestamp_seconds` | `source` | Age: `time() - …` |

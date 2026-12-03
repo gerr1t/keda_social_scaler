@@ -17,9 +17,24 @@
      paused. Or it was created after the last poll: wait one `pollInterval`.
 3. **Planned, but no scale-up?** Check the ScaledObject: `kubectl describe scaledobject <name>`.
    Is it `Ready`? Does it point at the right `scalerAddress`? Is `maxReplicaCount` high
-   enough? Does `kubectl get hpa` show the external metric?
+   enough? Does `kubectl get hpa` show the external metric? If not, see
+   [The HPA has no external metric](#the-hpa-has-no-external-metric).
 4. **Scaled, but too late?** The post was scheduled less than `leadTime + pollInterval`
    ahead. See [Buffer rate limits](docs/providers/buffer.md#rate-limits-and-poll-budget).
+
+## The HPA has no external metric
+
+`kubectl get hpa` shows only `cpu: …`, and the ScaledObject has a `KEDAScalerFailed`
+event `got empty metric spec`. KEDA builds the HPA when it reconciles the ScaledObject
+and asks every external scaler for its metric spec at that moment. If the scaler is
+unreachable then (not installed yet, restarting, NetworkPolicy), KEDA leaves the
+trigger out of the HPA and does not retry until the ScaledObject changes. The
+ScaledObject still reports `Ready` and the trigger `Happy`.
+
+Fix: make any change to the ScaledObject, or restart the KEDA operator
+(`kubectl -n keda rollout restart deploy/keda-operator`). Avoid it by installing the
+scaler before the ScaledObjects that use it (with Argo CD: a lower sync wave), and by
+keeping 2 replicas with the PodDisruptionBudget (chart defaults), so one is always up.
 
 ## The HPA scales up in steps (2 → 6 → 12 → 20)
 
