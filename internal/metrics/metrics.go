@@ -42,14 +42,14 @@ var (
 		Namespace: ns, Name: "api_quota_reset_seconds", Help: "Seconds until the rate-limit window resets (at the last poll).",
 	}, []string{"source", "window"})
 	LoadLevel = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: ns, Name: "load_level", Help: "Current load level per ScaledObject: 0=none, 1=low, 2=medium, 3=high.",
-	}, []string{"namespace", "scaledobject"})
+		Namespace: ns, Name: "load_level", Help: "Current load level per ScaledObject trigger: 0=none, 1=low, 2=medium, 3=high.",
+	}, []string{"namespace", "scaledobject", "trigger"})
 	DesiredReplicas = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: ns, Name: "desired_replicas", Help: "Replica floor reported to KEDA per ScaledObject.",
-	}, []string{"namespace", "scaledobject"})
+		Namespace: ns, Name: "desired_replicas", Help: "Replica floor reported to KEDA per ScaledObject trigger.",
+	}, []string{"namespace", "scaledobject", "trigger"})
 	ActiveWindows = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: ns, Name: "active_windows", Help: "Scaling windows currently open per ScaledObject.",
-	}, []string{"namespace", "scaledobject"})
+		Namespace: ns, Name: "active_windows", Help: "Scaling windows currently open per ScaledObject trigger.",
+	}, []string{"namespace", "scaledobject", "trigger"})
 	GRPCRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: ns, Name: "grpc_requests_total", Help: "gRPC requests from KEDA by method and status code.",
 	}, []string{"method", "code"})

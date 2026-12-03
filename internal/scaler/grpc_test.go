@@ -132,3 +132,47 @@ func TestGRPCEndToEnd(t *testing.T) {
 		t.Error("stream should end on shutdown")
 	}
 }
+
+// TestTriggersKeepTheirOwnState: two social triggers on one ScaledObject (one
+// in a window, one not) must not flip each other's level, which used to log
+// "load level changed" and record Opened/Closed events on every evaluation.
+func TestTriggersKeepTheirOwnState(t *testing.T) {
+	base := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return base.Add(20 * time.Minute) }
+	providers.Register(mock.Name, mock.Factory(func() time.Time { return base }))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logs bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&logs, nil))
+	rec := &fakeRecorder{}
+	srv := New(Options{
+		Registry: source.NewRegistry(ctx, log, source.RegistryOptions{LookBack: 6 * time.Hour, Horizon: 48 * time.Hour, Now: clock}),
+		Log:      log, Now: clock, Recorder: rec,
+	})
+
+	inWindow := &externalscaler.ScaledObjectRef{Name: "web", Namespace: "shop",
+		ScalerMetadata: map[string]string{"provider": "mock", "mock.events": "+30m=load:medium", "baselineReplicas": "2"}}
+	idle := &externalscaler.ScaledObjectRef{Name: "web", Namespace: "shop",
+		ScalerMetadata: map[string]string{"provider": "mock", "mock.events": "+300m=load:low", "baselineReplicas": "2"}}
+
+	for range 5 {
+		for ref, want := range map[*externalscaler.ScaledObjectRef]int64{inWindow: 10, idle: 2} {
+			r, err := srv.GetMetrics(ctx, &externalscaler.GetMetricsRequest{ScaledObjectRef: ref})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.MetricValues[0].MetricValue; got != want {
+				t.Errorf("metric %d, want %d", got, want)
+			}
+		}
+	}
+
+	time.Sleep(100 * time.Millisecond) // events are recorded asynchronously
+	if got := rec.got(); len(got) != 1 || got[0] != "ScaleWindowOpened" {
+		t.Errorf("events %v, want one ScaleWindowOpened", got)
+	}
+	if n := bytes.Count(logs.Bytes(), []byte(`"msg":"load level changed"`)); n != 0 {
+		t.Errorf("%d load level changes logged, want 0 (first evaluations only)", n)
+	}
+}
