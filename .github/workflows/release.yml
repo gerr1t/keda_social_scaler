@@ -32,7 +32,9 @@ jobs:
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           if [[ -n "${BASH_REMATCH[2]}" ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
-          grep -q "^## \[${BASH_REMATCH[1]}\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for ${BASH_REMATCH[1]}"; exit 1; }
+          # A pre-release (v0.1.0-rc.1) is checked against its release's section (0.1.0).
+          base="${BASH_REMATCH[1]%%-*}"
+          grep -q "^## \[${base}\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for ${base}"; exit 1; }
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
