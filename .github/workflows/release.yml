@@ -98,7 +98,7 @@ jobs:
           helm template keda-social-scaler "dist/keda-social-scaler-${VERSION}.tgz" --namespace keda --skip-tests \
             > "dist/keda-social-scaler-${VERSION}.yaml"
 
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           generate_release_notes: true
           prerelease: ${{ steps.tag.outputs.prerelease }}
